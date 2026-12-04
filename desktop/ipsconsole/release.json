@@ -1,0 +1,22 @@
+{
+  "repo": "Cyber-Security-One/security-one-ids",
+  "tag": "ipsconsole-v1.0.0",
+  "assets": {
+    "windows-amd64": {
+      "name": "SecurityOneIPS-windows-amd64.exe",
+      "sha256": "1b8450d74b0484bae92f6033e3b54181134a247882bee26ce385593eebac5de3"
+    },
+    "windows-arm64": {
+      "name": "SecurityOneIPS-windows-arm64.exe",
+      "sha256": "6ad2224baf56cca3afe8613c33e33a0c7c4cb5814f8d2aa46b55b8a603412b40"
+    },
+    "darwin-arm64": {
+      "name": "SecurityOneIPS-darwin-arm64",
+      "sha256": "f3e953f1dfab3bedcf52e1ee44892044e97c0ba7c2269c1eb8f090c24ccf13dc"
+    },
+    "darwin-amd64": {
+      "name": "SecurityOneIPS-darwin-amd64",
+      "sha256": "ca944b3a129a298d635a5d1dc622275766fbb2976f627346e3e8bf0082b43dd9"
+    }
+  }
+}
