@@ -86,7 +86,7 @@ class EdrResponder
      * whatever state it is already in, so a release is never blocked by a
      * configuration problem.
      */
-    private const RELEASING_TYPES = ['release_network', 'restore_file', 'resume_process'];
+    private const RELEASING_TYPES = ['release_network', 'restore_file', 'resume_process', 'unblock_ip'];
 
     /** type => capability flag that must be granted for it to run at all. */
     private const CAPABILITY_MAP = [
@@ -97,6 +97,12 @@ class EdrResponder
         'restore_file' => 'allow_file_quarantine',
         'isolate_network' => 'allow_network_isolation',
         'release_network' => 'allow_network_isolation',
+        // The IPS as an EDR response: drop one peer at the host firewall
+        // (pf on macOS, Windows Firewall on Windows). Its own capability,
+        // because cutting one address is a much smaller grant than cutting
+        // the host off, and a customer may want one without the other.
+        'block_ip' => 'allow_ip_block',
+        'unblock_ip' => 'allow_ip_block',
     ];
 
     private EdrActionLedger $ledger;
@@ -309,7 +315,7 @@ class EdrResponder
     {
         $ttl = isset($command['ttl_seconds']) ? (int) $command['ttl_seconds'] : 0;
 
-        if ($type === 'isolate_network') {
+        if ($type === 'isolate_network' || $type === 'block_ip') {
             if ($ttl <= 0) {
                 $ttl = self::DEFAULT_ISOLATION_TTL;
             }
@@ -333,6 +339,8 @@ class EdrResponder
             'restore_file' => $this->restoreFile($target),
             'isolate_network' => $this->isolateNetwork($target, $options),
             'release_network' => $this->releaseNetwork(),
+            'block_ip' => $this->blockIp($target, $command),
+            'unblock_ip' => $this->unblockIp($target),
             default => ['success' => false, 'error' => 'unhandled_type', 'result' => null, 'restore_data' => null],
         };
     }
@@ -490,6 +498,66 @@ class EdrResponder
         ];
     }
 
+    /**
+     * The IPS controller, resolved late so the responder's constructor — and
+     * every test that builds one — is unchanged by the IPS joining the EDR.
+     */
+    private function ips(): \App\Services\Ips\IpsController
+    {
+        return $this->ipsController ??= \App\Services\Ips\IpsController::forHost();
+    }
+
+    private ?\App\Services\Ips\IpsController $ipsController = null;
+
+    /** Test seam. */
+    public function useIpsController(\App\Services\Ips\IpsController $controller): void
+    {
+        $this->ipsController = $controller;
+    }
+
+    private function blockIp(array $target, array $command): array
+    {
+        $ip = (string) ($target['ip'] ?? '');
+        $deadline = $this->deadlineFor('block_ip', $command);
+        $ttl = max(60, (int) $deadline - time());
+
+        // The ledger row this responder already wrote is passed through, so the
+        // IPS does not record the same action twice.
+        $result = $this->ips()->block(
+            $ip,
+            $ttl,
+            (string) ($command['reason'] ?? 'EDR response'),
+            \App\Services\Ips\IpsController::SOURCE_EDR,
+            isset($command['id']) ? (string) $command['id'] : null
+        );
+
+        return [
+            'success' => (bool) $result['success'],
+            'error' => $result['error'] ?? null,
+            'result' => ['ip' => $result['ip'] ?? $ip, 'firewall' => $result['firewall'] ?? null],
+            'restore_data' => ['ip' => $result['ip'] ?? $ip],
+        ];
+    }
+
+    private function unblockIp(array $target): array
+    {
+        $ip = (string) ($target['ip'] ?? '');
+        $result = $this->ips()->unblock($ip, 'edr');
+
+        foreach ($this->ledger->applied('block_ip') as $action) {
+            if (($action['target']['ip'] ?? null) === ($result['ip'] ?? $ip)) {
+                $this->ledger->markReverted($action['action_id'], EdrActionLedger::STATE_REVERTED, ['ip' => $ip]);
+            }
+        }
+
+        return [
+            'success' => (bool) $result['success'],
+            'error' => $result['error'] ?? null,
+            'result' => ['ip' => $result['ip'] ?? $ip, 'was_blocked' => $result['was_blocked'] ?? false],
+            'restore_data' => null,
+        ];
+    }
+
     /* ------------------------------------------------------------------ */
     /* Rollback                                                            */
     /* ------------------------------------------------------------------ */
@@ -617,6 +685,7 @@ class EdrResponder
 
         return match ($action['type']) {
             'isolate_network' => $this->network->release(),
+            'block_ip' => $this->ips()->unblock((string) ($action['target']['ip'] ?? ''), 'edr-rollback'),
             'quarantine_file' => $this->quarantine->restore($restore),
             'suspend_process' => $this->processes->resume(
                 (int) ($restore['pid'] ?? 0),

@@ -31,7 +31,7 @@ class AgentStatusContractTest extends TestCase
     {
         $s = $this->snapshot();
 
-        foreach (['generated_at', 'host', 'edr', 'correlator', 'suricata', 'clamav', 'hub', 'overall'] as $key) {
+        foreach (['generated_at', 'host', 'edr', 'correlator', 'suricata', 'ips', 'clamav', 'hub', 'overall'] as $key) {
             $this->assertArrayHasKey($key, $s, "The console reads {$key}");
         }
 
@@ -53,7 +53,7 @@ class AgentStatusContractTest extends TestCase
     {
         $known = ['ok', 'warming', 'degraded', 'down', 'disabled', 'unsupported', 'unknown'];
 
-        foreach (['edr', 'correlator', 'suricata', 'clamav', 'hub'] as $section) {
+        foreach (['edr', 'correlator', 'suricata', 'ips', 'clamav', 'hub'] as $section) {
             $s = $this->snapshot()[$section];
 
             $this->assertArrayHasKey('state', $s, "{$section} must report a state");
@@ -166,6 +166,7 @@ class AgentStatusContractTest extends TestCase
             'edr' => ['state' => 'ok'],
             'correlator' => ['state' => 'ok'],
             'suricata' => ['state' => 'ok'],
+            'ips' => ['state' => 'ok'],
             'clamav' => ['state' => 'ok'],
             'hub' => ['state' => 'unknown', 'detail' => 'root-only'],
         ]);
@@ -188,6 +189,8 @@ class AgentStatusContractTest extends TestCase
             'edr' => ['state' => 'ok'],
             'correlator' => ['state' => 'warming'],
             'suricata' => ['state' => 'ok'],
+            // The IPS ships in observe mode; that is a choice, not a fault.
+            'ips' => ['state' => 'observing'],
             'clamav' => ['state' => 'ok'],
             'hub' => ['state' => 'ok'],
         ]);

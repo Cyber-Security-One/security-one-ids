@@ -279,14 +279,15 @@ scan_loop() {
 }
 
 # ============================================================
-# Thread 4 (macOS only): PF enforcement
-# Tail Suricata drop events into pf ids_block table every 15s.
+# Thread 4 (macOS only): IPS enforcement
+# One cycle of the IPS control layer every 15s: read new Suricata alerts,
+# decide, and converge the pf anchor (com.apple/250.SecurityOneIPS).
 # ============================================================
 pf_enforce_loop() {
-    [[ "$OSTYPE" != "darwin"* ]] && { log_message "INFO" "[Thread:PfEnforce] non-macOS, skipping"; return 0; }
-    log_message "INFO" "[Thread:PfEnforce] Started (interval: 15s)"
+    [[ "$OSTYPE" != "darwin"* ]] && { log_message "INFO" "[Thread:Ips] non-macOS, skipping"; return 0; }
+    log_message "INFO" "[Thread:Ips] Started (interval: 15s)"
     while true; do
-        run_artisan "ids:pf-enforce" 30
+        run_artisan "ids:ips enforce" 60
         sleep 15
     done
 }

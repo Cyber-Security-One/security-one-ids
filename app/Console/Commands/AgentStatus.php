@@ -7,6 +7,7 @@ use App\Services\Correlation\EdrCorrelator;
 use App\Services\Detection\OsqueryEngine;
 use App\Services\Detection\SuricataEngine;
 use App\Services\EdrEventSpool;
+use App\Services\Ips\IpsController;
 use App\Services\Platform\EdrPlatformProfile;
 use App\Services\Quality\EdrRuleGovernor;
 use App\Services\WafSyncService;
@@ -76,6 +77,7 @@ class AgentStatus extends Command
             'edr' => $this->section(fn (): array => $this->edr($platform)),
             'correlator' => $this->section(fn (): array => $this->correlator()),
             'suricata' => $this->section(fn (): array => $this->suricata()),
+            'ips' => $this->section(fn (): array => $this->ips()),
             'clamav' => $this->section(fn (): array => $this->clamav()),
             'hub' => $this->section(fn (): array => $this->hub()),
         ];
@@ -248,6 +250,32 @@ class AgentStatus extends Command
         ];
     }
 
+    /**
+     * The IPS control layer, summarised; `ids:ips status --json` has the rest.
+     *
+     * Read from the state file without touching the firewall: this snapshot is
+     * polled by an unprivileged console, and pfctl or PowerShell per poll
+     * would be both slow and, for that user, refused.
+     */
+    private function ips(): array
+    {
+        $config = json_decode((string) @file_get_contents(storage_path('app/waf_config.json')), true) ?: [];
+        $status = IpsController::forHost()->status($config, live: false);
+
+        return [
+            'state' => $status['state'],
+            'enforcer' => $status['enforcer'],
+            'stage' => $status['policy']['stage'],
+            'hub_enabled' => $status['policy']['enabled'],
+            'blocks' => $status['counts']['blocks'],
+            'enforced' => count(array_filter($status['blocks'], fn ($b) => !empty($b['enforced']))),
+            'would_block_recent' => count(array_filter($status['recent'], fn ($r) => ($r['action'] ?? '') === 'would_block')),
+            'last_cycle' => $status['last_cycle']['at_iso'] ?? null,
+            'last_error' => $status['firewall']['last_error'],
+            'action' => $status['action'],
+        ];
+    }
+
     private function clamav(): array
     {
         $service = app(ClamavService::class);
@@ -311,9 +339,9 @@ class AgentStatus extends Command
         $reasons = [];
         $worst = 'ok';
 
-        $rank = ['ok' => 0, 'disabled' => 0, 'warming' => 1, 'unsupported' => 1, 'unknown' => 2, 'degraded' => 2, 'down' => 3];
+        $rank = ['ok' => 0, 'disabled' => 0, 'observing' => 0, 'warming' => 1, 'unsupported' => 1, 'unknown' => 2, 'degraded' => 2, 'down' => 3];
 
-        foreach (['edr', 'correlator', 'suricata', 'clamav', 'hub'] as $key) {
+        foreach (['edr', 'correlator', 'suricata', 'ips', 'clamav', 'hub'] as $key) {
             $state = (string) ($snapshot[$key]['state'] ?? 'unknown');
 
             if (($rank[$state] ?? 2) > ($rank[$worst] ?? 0)) {
@@ -399,6 +427,11 @@ class AgentStatus extends Command
         $su = $s['suricata'];
         $this->line("  {$dot($su['state'])} <options=bold>Suricata</>          " . ($su['version'] ?? '-')
             . ($su['rules'] ? ' · ' . number_format((int) $su['rules']) . ' rules' : ''));
+
+        $ips = $s['ips'];
+        $this->line("  {$dot($ips['state'] === 'observing' ? 'warming' : $ips['state'])} <options=bold>IPS</>               "
+            . ($ips['enforcer'] ?? '-') . ' · ' . ($ips['stage'] ?? '-')
+            . (isset($ips['blocks']) ? ' · ' . $ips['enforced'] . '/' . $ips['blocks'] . ' enforced' : ''));
 
         $cl = $s['clamav'];
         $this->line("  {$dot($cl['state'])} <options=bold>ClamAV</>            " . ($cl['version'] ?? '-'));

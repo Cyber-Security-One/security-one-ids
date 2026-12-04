@@ -590,6 +590,21 @@ class WafSyncService
 
         // Upload local signatures
         $this->uploadSignatures();
+
+        // Windows hosts installed before the IPS control layer existed have no
+        // task that runs it, and scheduled tasks are only created at install.
+        // The sync task is the one every Windows host already has, so it runs
+        // a cycle too; new installs also get a dedicated 15-second loop, and
+        // the controller's locks make the two safe to overlap. macOS has its
+        // own loop in the watchdog and Linux drops inline, so neither runs it
+        // here.
+        if (PHP_OS_FAMILY === 'Windows') {
+            try {
+                \Illuminate\Support\Facades\Artisan::call('ids:ips', ['action' => 'enforce']);
+            } catch (\Throwable $e) {
+                Log::warning('[IPS] enforce from sync failed: ' . $e->getMessage());
+            }
+        }
     }
 
     /**
@@ -1217,6 +1232,7 @@ class WafSyncService
             'allow_process_control' => (bool) ($addons['edr_allow_process_control'] ?? false),
             'allow_file_quarantine' => (bool) ($addons['edr_allow_file_quarantine'] ?? false),
             'allow_network_isolation' => (bool) ($addons['edr_allow_network_isolation'] ?? false),
+            'allow_ip_block' => (bool) ($addons['edr_allow_ip_block'] ?? false),
             'max_command_age' => (int) ($addons['edr_command_max_age'] ?? 900),
             'isolation_allowlist' => is_array($addons['edr_isolation_allowlist'] ?? null)
                 ? $addons['edr_isolation_allowlist']
