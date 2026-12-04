@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Services\ClamavService;
 use App\Services\Detection\SuricataEngine;
 use App\Services\EdrEventSpool;
+use App\Services\Ips\IpsStateStore;
 use App\Services\Response\FileQuarantine;
 use Illuminate\Console\Command;
 
@@ -136,6 +137,18 @@ class EdrEvents extends Command
             $sources[$alert['source']]['returned'] = ($sources[$alert['source']]['returned'] ?? 0) + 1;
         }
 
+        // The host IPS's own decisions. On macOS and Windows Suricata only
+        // watches, so the drops above never happen there and this is the only
+        // thing in the IPS ring; on every platform it is where would-blocks
+        // from observe mode live.
+        if ($want('ips')) {
+            foreach ($this->ipsDecisions($limit) as $decision) {
+                $events[] = $decision;
+                $sources['ips']['available'] = true;
+                $sources['ips']['returned'] = ($sources['ips']['returned'] ?? 0) + 1;
+            }
+        }
+
         foreach (['ids', 'ips'] as $role) {
             $sources[$role] = $sources[$role] ?? ['available' => true, 'returned' => 0];
         }
@@ -218,6 +231,60 @@ class EdrEvents extends Command
         }
 
         return self::SUCCESS;
+    }
+
+    /**
+     * Blocks and would-blocks from the IPS control layer, in the same shape.
+     * The process comes from the attribution recorded with the block, and only
+     * when it named exactly one.
+     */
+    private function ipsDecisions(int $limit): array
+    {
+        $events = [];
+
+        try {
+            $recent = (new IpsStateStore())->read()['recent'];
+        } catch (\Throwable $e) {
+            return [];
+        }
+
+        foreach ($recent as $entry) {
+            $action = (string) ($entry['action'] ?? '');
+
+            if (!in_array($action, ['blocked', 'would_block'], true) || empty($entry['at'])) {
+                continue;
+            }
+
+            $process = $entry['process'] ?? null;
+            $only = is_array($process) && ($process['confidence'] ?? null) === 'unique'
+                ? ($process['processes'][0] ?? null)
+                : null;
+
+            $events[] = [
+                'ts' => (int) $entry['at'],
+                'source' => 'ips',
+                'action' => $action,
+                'sensor' => 'ips',
+                'pid' => isset($only['pids'][0]) ? (int) $only['pids'][0] : null,
+                'ppid' => null,
+                'user' => null,
+                'path' => trim(sprintf(
+                    '%s  %s%s',
+                    (string) ($entry['reason'] ?? 'IPS'),
+                    (string) ($entry['ip'] ?? '?'),
+                    isset($only['path']) ? '  ← ' . $only['path'] : ''
+                )),
+                'severity' => $entry['severity'] ?? null,
+                'deliver' => false,
+                'sent' => false,
+            ];
+
+            if (count($events) >= $limit) {
+                break;
+            }
+        }
+
+        return $events;
     }
 
     /**
