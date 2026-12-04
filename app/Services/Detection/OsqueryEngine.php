@@ -102,6 +102,12 @@ class OsqueryEngine
             '/opt/osquery/bin/osqueryd',
             '/usr/bin/osqueryd',
             '/usr/local/bin/osqueryd',
+            // macOS. The cask keeps the daemon inside an app bundle and
+            // symlinks only osqueryi and osqueryctl into /usr/local/bin, so
+            // every path above misses it — and the sensor then reports "not
+            // installed", with an instruction to install it, on a host where
+            // it is already installed.
+            '/opt/osquery/lib/osquery.app/Contents/MacOS/osqueryd',
         ] as $candidate) {
             if (is_file($candidate) && is_executable($candidate)) {
                 return $candidate;
@@ -150,60 +156,22 @@ class OsqueryEngine
         return $this->logDir . '/osqueryd.results.log';
     }
 
-    /**
-     * The binary's version, remembered until the binary itself changes.
-     *
-     * Probing costs a process spawn, and on macOS it has been measured at the
-     * full 15 second timeout — every status call, from every caller, for a
-     * string that only changes when the binary is replaced. Keying the cache
-     * on the path and mtime means an upgrade invalidates it for free and
-     * nothing else does.
-     *
-     * The timeout stays generous for the miss, but a failed probe is cached
-     * briefly too: a binary that hangs will hang again in five minutes, and
-     * paying fifteen seconds each time to rediscover that is how a status
-     * command becomes something nobody is willing to run.
-     */
     public function getVersion(): ?string
     {
         if (!$this->isInstalled()) {
             return null;
         }
 
-        $key = 'osquery_version:' . md5($this->binaryPath . ':' . (string) @filemtime($this->binaryPath));
-
-        // The cache store is root-owned, and this is read by unprivileged
-        // callers — the macOS console among them. A cache is an optimisation;
-        // it must never be the reason a status probe fails. Both halves are
-        // allowed to be unavailable, and the only cost is probing again.
-        try {
-            $cached = cache()->get($key);
-
-            if ($cached !== null) {
-                return $cached === '' ? null : (string) $cached;
-            }
-        } catch (\Throwable $e) {
-            Log::debug('[Osquery] Version cache unreadable: ' . $e->getMessage());
-        }
-
-        $version = null;
-
         try {
             $result = Process::timeout(15)->run(escapeshellarg($this->binaryPath) . ' --version 2>&1');
             if ($result->successful() && preg_match('/version\s+([0-9][0-9.]*)/i', $result->output(), $m)) {
-                $version = $m[1];
+                return $m[1];
             }
         } catch (\Exception $e) {
             Log::debug('[Osquery] Version probe failed: ' . $e->getMessage());
         }
 
-        try {
-            cache()->put($key, $version ?? '', $version !== null ? 86400 : 300);
-        } catch (\Throwable $e) {
-            Log::debug('[Osquery] Version cache unwritable: ' . $e->getMessage());
-        }
-
-        return $version;
+        return null;
     }
 
     /* ------------------------------------------------------------------ */
@@ -357,13 +325,50 @@ class OsqueryEngine
 
     public function getPid(): ?int
     {
-        if (!file_exists($this->pidFile)) {
-            return null;
+        if (file_exists($this->pidFile)) {
+            $raw = @file_get_contents($this->pidFile);
+
+            if ($raw !== false) {
+                $pid = (int) trim((string) $raw);
+
+                if ($pid > 0) {
+                    return $pid;
+                }
+            }
         }
 
-        $pid = (int) trim((string) @file_get_contents($this->pidFile));
+        // The pidfile is osqueryd's own and it writes it 0600 as root, so an
+        // unprivileged reader cannot open it — and the console that asks this
+        // question runs unprivileged by design. Treating unreadable as absent
+        // reported a sensor that was running, and filling its results log, as
+        // down, and told the operator to start the copy already running.
+        //
+        // The process table is readable by everyone, so it is asked instead.
+        return $this->pidFromProcessTable();
+    }
 
-        return $pid > 0 ? $pid : null;
+    /**
+     * Find our osqueryd in the process table.
+     *
+     * Matched on the config path, not on the name: this sensor is deliberately
+     * not the customer's own packaged osqueryd, and claiming theirs as ours
+     * would be a worse answer than none.
+     */
+    private function pidFromProcessTable(): ?int
+    {
+        $out = (string) @shell_exec('ps -axo pid=,command= 2>/dev/null');
+
+        foreach (explode("\n", $out) as $line) {
+            if (!str_contains($line, 'osqueryd') || !str_contains($line, $this->configPath)) {
+                continue;
+            }
+
+            if (preg_match('/^\s*(\d+)\s/', $line, $m) === 1) {
+                return (int) $m[1] > 0 ? (int) $m[1] : null;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -494,6 +499,26 @@ class OsqueryEngine
      *                        cpu_limit       — osquery watchdog CPU ceiling (percent)
      *                        memory_limit_mb — osquery watchdog RSS ceiling
      */
+    /**
+     * Whether setsid(1) is available.
+     *
+     * It belongs to util-linux: present on Linux, absent on macOS.
+     */
+    private function hasSetsid(): bool
+    {
+        foreach (['/usr/bin/setsid', '/bin/setsid'] as $path) {
+            if (is_executable($path)) {
+                return true;
+            }
+        }
+
+        try {
+            return Process::timeout(5)->run('command -v setsid')->successful();
+        } catch (\Exception $e) {
+            return false;
+        }
+    }
+
     public function writeConfig(array $options = []): bool
     {
         $backend = $this->resolveBackend();
@@ -763,8 +788,35 @@ class OsqueryEngine
         // --daemonize alone still dies with the artisan process that spawned
         // it, so the sensor would come up on every sync cycle and be gone
         // before the next one. A new session detaches it for good.
+        //
+        // setsid is util-linux and macOS does not ship it, so on macOS this
+        // line died at its first word. The failure was invisible from outside:
+        // `sh: setsid: command not found` went to the sensor's own stdout log,
+        // because that is where this command redirects, leaving the caller
+        // with "osqueryd did not come up" and an empty output field — and no
+        // way to tell that osqueryd had never been exec'd at all. Every macOS
+        // host reported the sensor installed, supported, and permanently down.
+        //
+        // Without setsid, nohup is dropped too rather than used alone. macOS
+        // nohup tries to detach from the controlling terminal, and from the
+        // way this is spawned — a pipe, no tty — that ioctl fails and nohup
+        // exits before it ever execs osqueryd:
+        //
+        //     nohup: can't detach from console: Inappropriate ioctl for device
+        //
+        // which lands in the sensor's own log and reaches the caller as the
+        // same unhelpful "osqueryd did not come up" that setsid produced.
+        //
+        // Nothing is lost by dropping it. What nohup would provide is immunity
+        // from SIGHUP, and osqueryd --daemonize forks into a session of its
+        // own, which provides the same thing and is the mechanism setsid was
+        // standing in for. stdin, stdout and stderr are redirected explicitly
+        // on this line, so there is no console left to be detached from.
+        $detach = $this->hasSetsid() ? 'setsid nohup ' : '';
+
         $cmd = sprintf(
-            'setsid nohup %s --flagfile=/dev/null --config_path=%s --database_path=%s --logger_path=%s --pidfile=%s --daemonize < /dev/null >> %s 2>&1 &',
+            '%s%s --flagfile=/dev/null --config_path=%s --database_path=%s --logger_path=%s --pidfile=%s --daemonize < /dev/null >> %s 2>&1 &',
+            $detach,
             escapeshellarg($this->binaryPath),
             escapeshellarg($this->configPath),
             escapeshellarg($this->databasePath),
