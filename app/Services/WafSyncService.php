@@ -605,6 +605,20 @@ class WafSyncService
                 Log::warning('[IPS] enforce from sync failed: ' . $e->getMessage());
             }
         }
+
+        // The IPS console binary is not in git; fetch the pinned release
+        // asset on the platforms that have a console. A no-op once current.
+        if (PHP_OS_FAMILY === 'Windows' || PHP_OS_FAMILY === 'Darwin') {
+            try {
+                $console = (new \App\Services\Ips\IpsConsoleProvisioner())->ensure($config);
+
+                if (!in_array($console['status'], ['current', 'backing_off'], true)) {
+                    Log::info('[IPS console] ' . $console['status'], $console);
+                }
+            } catch (\Throwable $e) {
+                Log::warning('[IPS console] provisioning failed: ' . $e->getMessage());
+            }
+        }
     }
 
     /**

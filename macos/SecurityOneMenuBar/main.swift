@@ -27,13 +27,13 @@ import Foundation
 // MARK: - Model
 
 enum Health: String {
-    case ok, warming, degraded, down, disabled, unsupported, unknown
+    case ok, warming, observing, degraded, down, disabled, unsupported, unknown
 
     /// Colour carries meaning, so it is assigned from state and nowhere else.
     var color: NSColor {
         switch self {
         case .ok:                     return .systemGreen
-        case .warming:                return .systemTeal
+        case .warming, .observing:    return .systemTeal
         case .degraded, .unknown:     return .systemYellow
         case .down:                   return .systemRed
         case .disabled, .unsupported: return .tertiaryLabelColor
@@ -252,6 +252,27 @@ enum AgentReader {
                 detail += " · \(format(rules)) rules"
             }
             s.rows.append(.init(title: "Suricata", detail: detail, health: Health(su["state"] as? String)))
+        }
+
+        if let ips = json["ips"] as? [String: Any] {
+            // The stage leads, because it answers the question people open
+            // this for: is the IPS blocking anything, or only watching?
+            let stage: String
+            switch ips["stage"] as? String {
+            case "observe": stage = "觀察模式"
+            case "alert":   stage = "告警模式"
+            case "enforce": stage = "封鎖模式"
+            default:        stage = ips["stage"] as? String ?? "—"
+            }
+
+            var detail = "\(ips["enforcer"] as? String ?? "—") · \(stage)"
+            if let enforced = int(ips["enforced"]), let blocks = int(ips["blocks"]) {
+                detail += " · \(enforced)/\(blocks) 生效"
+            }
+            if let would = int(ips["would_block_recent"]), would > 0 {
+                detail += " · \(would) 會封鎖"
+            }
+            s.rows.append(.init(title: "IPS", detail: detail, health: Health(ips["state"] as? String)))
         }
 
         if let cl = json["clamav"] as? [String: Any] {
@@ -521,6 +542,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(dim(age < 60 ? "Updated just now" : "Updated \(age / 60) min ago"))
         }
 
+        menu.addItem(action("Open IPS console", #selector(openIpsConsole)))
         menu.addItem(action("Open full report", #selector(openReport)))
         menu.addItem(action("Refresh now", #selector(refreshNow)))
         menu.addItem(.separator())
@@ -605,6 +627,40 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let apple = NSAppleScript(source: script) {
             var error: NSDictionary?
             apple.executeAndReturnError(&error)
+        }
+    }
+
+    /// The IPS console is a separate binary (desktop/ipsconsole) that serves a
+    /// local web page; it asks for an administrator password itself, per
+    /// change, so launching it needs no privileges here.
+    @objc private func openIpsConsole() {
+        #if arch(arm64)
+        let arch = "arm64"
+        #else
+        let arch = "amd64"
+        #endif
+
+        let binary = "\(AgentReader.installPath)/desktop/ipsconsole/dist/SecurityOneIPS-darwin-\(arch)"
+
+        guard FileManager.default.isExecutableFile(atPath: binary) else {
+            let alert = NSAlert()
+            alert.messageText = "IPS console not built"
+            alert.informativeText = "Expected \(binary).\n\nBuild it on any machine with Go:\n  desktop/ipsconsole/build.sh"
+            alert.runModal()
+            return
+        }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: binary)
+        process.arguments = ["--agent", AgentReader.installPath]
+
+        do {
+            try process.run()
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Could not start the IPS console"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
         }
     }
 

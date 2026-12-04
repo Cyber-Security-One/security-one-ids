@@ -153,3 +153,10 @@ guaranteed to work.
 Worth stating because it is the pattern behind most of this branch's defects:
 the failure was silent, the component reported success at every step, and the
 only thing that revealed it was running the real thing on a real machine.
+
+## IPS console
+
+**Open IPS console** in the menu launches `desktop/ipsconsole/dist/SecurityOneIPS-darwin-<arch>`,
+a local web console for the host IPS (pf anchor `com.apple/250.SecurityOneIPS`).
+Build it with `desktop/ipsconsole/build.sh` on any machine with Go; see
+`desktop/ipsconsole/README.md`.

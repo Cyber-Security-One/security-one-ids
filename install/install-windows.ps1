@@ -345,6 +345,7 @@ if (Test-Path "$InstallDir\.git") {
         Write-Host "🛑 Stopping existing services..." -ForegroundColor Yellow
         Stop-ScheduledTask -TaskName "SecurityOneIDS-Scan" -ErrorAction SilentlyContinue
         Stop-ScheduledTask -TaskName "SecurityOneIDS-Sync" -ErrorAction SilentlyContinue
+        Stop-ScheduledTask -TaskName "SecurityOneIDS-Ips" -ErrorAction SilentlyContinue
         
         # Wait a moment for processes to terminate
         Start-Sleep -Seconds 2
@@ -820,6 +821,49 @@ $SyncTaskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontS
 
 Register-ScheduledTask -TaskName "$ServiceName-Sync" -Action $SyncTaskAction -Trigger @($SyncTaskTrigger1, $SyncTaskTrigger2) -Principal $SyncTaskPrincipal -Settings $SyncTaskSettings -Force | Out-Null
 Write-Host "✅ Sync Service created ($ServiceName-Sync) with auto-restart" -ForegroundColor Green
+
+# IPS control layer: one enforcement cycle every 15 seconds (Windows Firewall
+# group "SecurityOne IPS"). Starts in observe mode: it records what it would
+# block and changes nothing until the Hub sets addons.ips_stage = enforce.
+$IpsServiceScript = @'
+$ErrorActionPreference = 'Continue'
+$InstallDir = 'INSTALL_DIR_PLACEHOLDER'
+$PhpPath = 'php'
+foreach ($p in @('C:\php\php.exe', 'C:\tools\php\php.exe', 'C:\Program Files\PHP\php.exe', 'C:\xampp\php\php.exe')) {
+    if (Test-Path $p -ErrorAction SilentlyContinue) { $PhpPath = $p; break }
+}
+Set-Location $InstallDir
+while ($true) {
+    try {
+        $proc = Start-Process -FilePath $PhpPath -ArgumentList 'artisan','ids:ips','enforce' -WorkingDirectory $InstallDir -NoNewWindow -PassThru
+        if (-not $proc.WaitForExit(120000)) { $proc.Kill() }
+    } catch { }
+    Start-Sleep -Seconds 15
+}
+'@
+$IpsServiceScript = $IpsServiceScript -replace 'INSTALL_DIR_PLACEHOLDER', $InstallDir
+$IpsServiceScript | Out-File -FilePath "$InstallDir\run-ips-service.ps1" -Encoding UTF8
+
+$IpsTaskAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstallDir\run-ips-service.ps1`""
+$IpsTaskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Hours 0) -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName "$ServiceName-Ips" -Action $IpsTaskAction -Trigger (New-ScheduledTaskTrigger -AtStartup) -Principal (New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest) -Settings $IpsTaskSettings -Force | Out-Null
+Start-ScheduledTask -TaskName "$ServiceName-Ips" -ErrorAction SilentlyContinue
+Write-Host "✅ IPS Service created ($ServiceName-Ips, observe mode)" -ForegroundColor Green
+
+# IPS console (tray icon + local web console) for every user who signs in.
+$ConsoleExe = Join-Path $InstallDir 'desktop\ipsconsole\dist\SecurityOneIPS-windows-amd64.exe'
+if (Test-Path $ConsoleExe) {
+    $StartupDir = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\StartUp'
+    $Shell = New-Object -ComObject WScript.Shell
+    $Link = $Shell.CreateShortcut((Join-Path $StartupDir 'Security One IPS.lnk'))
+    $Link.TargetPath = $ConsoleExe
+    $Link.Arguments = "--agent `"$InstallDir`""
+    $Link.WorkingDirectory = $InstallDir
+    $Link.Save()
+    Write-Host "✅ IPS console installed (starts at sign-in)" -ForegroundColor Green
+} else {
+    Write-Host "⚠️  IPS console binary not found at $ConsoleExe — build it with desktop/ipsconsole/build.sh" -ForegroundColor Yellow
+}
 
 # Suricata IDS/IPS Installation (always install for IDS/IPS functionality)
 Write-Host "`n🛡️  Installing Suricata IDS/IPS..." -ForegroundColor Cyan

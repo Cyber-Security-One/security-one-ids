@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security One IPS</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --line: #e3e6ea; --text: #1d232b; --muted: #687280;
+    --ok: #16a34a; --observe: #0e8fb0; --warn: #b7791f; --bad: #dc2626; --idle: #8b95a1;
+    --accent: #1f5fbf; --row: #fafbfc;
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Microsoft JhengHei", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171b; --panel: #1c2026; --line: #2c323a; --text: #e6e9ed; --muted: #97a0ab; --row: #20252c; --accent: #6aa1ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 12px; padding: 16px 24px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: #fff; background: var(--idle); white-space: nowrap; }
+  .badge.ok { background: var(--ok); } .badge.observe { background: var(--observe); } .badge.warn { background: var(--warn); } .badge.bad { background: var(--bad); }
+  .spacer { flex: 1; }
+  .muted { color: var(--muted); }
+  main { max-width: 1180px; margin: 0 auto; padding: 20px 24px 48px; }
+  .notice { padding: 12px 16px; border-radius: 8px; margin-bottom: 18px; border: 1px solid var(--line); background: var(--panel); border-left: 4px solid var(--observe); }
+  .notice.warn { border-left-color: var(--warn); } .notice.bad { border-left-color: var(--bad); }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  .stat .label { font-size: 12px; color: var(--muted); }
+  .stat .value { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .stat .sub { font-size: 12px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 20px; }
+  section > h2 { font-size: 14px; margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; font-weight: 600; color: var(--muted); background: var(--row); }
+  tr:last-child td { border-bottom: 0; }
+  td.ip { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: nowrap; }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .proc { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; }
+  .empty { padding: 18px 16px; color: var(--muted); }
+  .tag { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .tag.would_block { color: var(--observe); border-color: currentColor; }
+  .tag.blocked { color: var(--bad); border-color: currentColor; }
+  .tag.refused, .tag.expired, .tag.unblocked, .tag.allowed, .tag.flushed { color: var(--muted); }
+  .forms { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  @media (max-width: 860px) { .forms { grid-template-columns: 1fr; } }
+  form { padding: 14px 16px; display: grid; gap: 10px; }
+  label { font-size: 12px; color: var(--muted); display: grid; gap: 4px; }
+  input, select { font: inherit; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  button { font: inherit; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.small { padding: 3px 10px; font-size: 12px; }
+  button:disabled { opacity: .55; cursor: default; }
+  .row { display: flex; gap: 10px; }
+  .row > * { flex: 1; }
+  .hint { font-size: 12px; color: var(--muted); margin: 0; }
+  #toast { position: fixed; right: 20px; bottom: 20px; max-width: 420px; padding: 12px 16px; border-radius: 8px; background: var(--text); color: var(--bg); display: none; z-index: 5; }
+  .scroll { max-height: 460px; overflow: auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Security One IPS</h1>
+  <span id="stage" class="badge">讀取中</span>
+  <span id="state" class="badge">—</span>
+  <span class="spacer"></span>
+  <span id="updated" class="muted"></span>
+  <button id="refresh" class="small">重新整理</button>
+</header>
+
+<main>
+  <div id="notice" class="notice" hidden></div>
+
+  <div class="stats">
+    <div class="stat"><div class="label">封鎖清單</div><div class="value" id="s-blocks">—</div><div class="sub" id="s-sources"></div></div>
+    <div class="stat"><div class="label">實際生效</div><div class="value" id="s-enforced">—</div><div class="sub" id="s-enforcer"></div></div>
+    <div class="stat"><div class="label">近期「會封鎖」</div><div class="value" id="s-would">—</div><div class="sub">觀察模式下記錄的決策</div></div>
+    <div class="stat"><div class="label">累積中的來源</div><div class="value" id="s-watching">—</div><div class="sub">尚未達到門檻</div></div>
+    <div class="stat"><div class="label">最後一次執行</div><div class="value" id="s-cycle" style="font-size:16px">—</div><div class="sub" id="s-cycle-sub"></div></div>
+  </div>
+
+  <section>
+    <h2>封鎖清單 <span class="muted" id="blocks-hint"></span></h2>
+    <div class="scroll"><table>
+      <thead><tr><th>IP</th><th>狀態</th><th>來源</th><th>原因 / 規則</th><th>方向</th><th>相關程序（EDR）</th><th>剩餘</th><th></th></tr></thead>
+      <tbody id="blocks"></tbody>
+    </table></div>
+    <div id="blocks-empty" class="empty" hidden>目前沒有封鎖。</div>
+  </section>
+
+  <section>
+    <h2>近期決策</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>時間</th><th>決策</th><th>IP</th><th>來源</th><th>原因 / 規則</th><th>相關程序（EDR）</th></tr></thead>
+      <tbody id="recent"></tbody>
+    </table></div>
+    <div id="recent-empty" class="empty" hidden>還沒有任何決策。Suricata 告警進來後會出現在這裡。</div>
+  </section>
+
+  <div class="forms">
+    <section>
+      <h2>手動封鎖</h2>
+      <form id="block-form">
+        <label>IP 位址<input name="target" required placeholder="203.0.113.9" autocomplete="off"></label>
+        <div class="row">
+          <label>封鎖時間
+            <select name="ttl">
+              <option value="3600">1 小時</option><option value="21600">6 小時</option>
+              <option value="86400" selected>1 天</option><option value="604800">7 天</option>
+            </select>
+          </label>
+          <label>原因<input name="reason" maxlength="120" placeholder="選填"></label>
+        </div>
+        <p class="hint">手動封鎖在觀察模式下也會立即生效。系統會要求管理員授權。本機、Hub、公用 DNS 一律不能封鎖。</p>
+        <div><button class="primary" type="submit">封鎖</button></div>
+      </form>
+    </section>
+
+    <section>
+      <h2>白名單</h2>
+      <form id="allow-form">
+        <label>IP 或 CIDR<input name="target" required placeholder="198.51.100.0/24" autocomplete="off"></label>
+        <label>備註<input name="reason" maxlength="120" placeholder="例如：合作夥伴的出口 IP"></label>
+        <p class="hint">加入白名單會立刻解除已存在的相關封鎖，之後也不會再被自動封鎖。</p>
+        <div><button class="primary" type="submit">加入白名單</button></div>
+      </form>
+      <table><tbody id="allow"></tbody></table>
+    </section>
+  </div>
+</main>
+
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const STAGE = { observe: ["觀察模式", "observe"], alert: ["告警模式", "warn"], enforce: ["封鎖模式", "ok"] };
+const STATE = { ok: ["正常", "ok"], observing: ["只記錄", "observe"], degraded: ["需要注意", "warn"], disabled: ["Hub 未啟用", ""], unsupported: ["不支援", ""], unknown: ["未知", "warn"] };
+const SOURCE = { ips: "自動（Suricata）", hub: "Hub 清單", edr: "EDR 回應", manual: "手動" };
+const ACTION = { would_block: "會封鎖", blocked: "已封鎖", expired: "到期解除", unblocked: "已解除", refused: "拒絕", allowed: "加入白名單", flushed: "清空" };
+const DIR = { inbound: "連入", outbound: "連出", transit: "經過" };
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined && text !== null) e.textContent = String(text);
+  if (cls) e.className = cls;
+  return e;
+}
+function badge(node, pair) { node.textContent = pair[0]; node.className = "badge " + (pair[1] || ""); }
+function ago(ts) {
+  if (!ts) return "—";
+  const s = Math.max(0, Math.round(Date.now() / 1000 - ts));
+  if (s < 60) return s + " 秒前";
+  if (s < 3600) return Math.round(s / 60) + " 分鐘前";
+  if (s < 86400) return Math.round(s / 3600) + " 小時前";
+  return Math.round(s / 86400) + " 天前";
+}
+function remaining(s) {
+  if (s === null || s === undefined) return "直到 Hub 移除";
+  if (s < 3600) return Math.ceil(s / 60) + " 分";
+  if (s < 86400) return (s / 3600).toFixed(1) + " 小時";
+  return (s / 86400).toFixed(1) + " 天";
+}
+function procCell(p) {
+  const td = el("td");
+  if (!p || !p.confidence) { td.append(el("span", "—", "muted")); return td; }
+  const list = (p.processes || []).map((x) => x.path + (x.pids && x.pids.length ? " (pid " + x.pids.slice(0, 3).join(",") + ")" : ""));
+  if (list.length) {
+    td.append(el("div", list.join("\n"), "proc"));
+    if (p.confidence !== "unique") td.append(el("div", "多個候選程序", "muted"));
+  } else {
+    td.append(el("span", { no_telemetry_for_window: "該時段沒有遙測", no_local_process: "沒有本機程序開啟此連線" }[p.reason] || (p.reason || "無法歸因"), "muted"));
+  }
+  return td;
+}
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg; t.style.display = "block";
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => (t.style.display = "none"), 6000);
+}
+
+let loading = false;
+async function load() {
+  if (loading) return;
+  loading = true;
+  try {
+    const r = await fetch("/api/status", { credentials: "same-origin" });
+    const s = await r.json();
+    if (!r.ok || s.error) throw new Error(s.error || r.statusText);
+    render(s);
+    $("updated").textContent = "更新於 " + new Date().toLocaleTimeString();
+  } catch (e) {
+    $("updated").textContent = "無法讀取：" + e.message;
+  } finally {
+    loading = false;
+  }
+}
+
+function render(s) {
+  badge($("stage"), STAGE[s.policy.stage] || [s.policy.stage, ""]);
+  badge($("state"), STATE[s.state] || [s.state, ""]);
+
+  const n = $("notice");
+  if (s.action) {
+    n.hidden = false; n.textContent = s.action;
+    n.className = "notice" + (s.state === "degraded" ? " warn" : s.state === "unsupported" ? " bad" : "");
+  } else n.hidden = true;
+
+  const fw = s.firewall || {};
+  const enforcedBlocks = s.blocks.filter((b) => b.enforced).length;
+  $("s-blocks").textContent = s.counts.blocks;
+  $("s-sources").textContent = Object.entries(s.counts.by_source || {}).map(([k, v]) => (SOURCE[k] || k) + " " + v).join(" · ") || "—";
+  $("s-enforced").textContent = enforcedBlocks;
+  $("s-enforcer").textContent = ({ pf: "macOS pf", "windows-firewall": "Windows 防火牆", "suricata-inline": "Suricata inline" }[s.enforcer] || s.enforcer)
+    + (fw.last_error ? " · " + fw.last_error : fw.applied_at ? " · 已同步" : "");
+  $("s-would").textContent = s.recent.filter((r) => r.action === "would_block").length;
+  $("s-watching").textContent = s.counts.watching;
+  const c = s.last_cycle;
+  $("s-cycle").textContent = c ? ago(c.at) : "尚未執行";
+  $("s-cycle-sub").textContent = c ? `讀入 ${c.events} 筆告警 · 候選 ${c.candidates}` : "背景服務每 15 秒執行一次";
+
+  $("blocks-hint").textContent = s.policy.enforces ? "" : "（自動、Hub、EDR 來源在觀察模式下不會生效）";
+  const tb = $("blocks"); tb.replaceChildren();
+  for (const b of s.blocks) {
+    const tr = el("tr");
+    tr.append(el("td", b.ip, "ip"));
+    const st = el("td"); st.append(el("span", b.enforced ? "生效中" : "僅記錄", "tag " + (b.enforced ? "blocked" : "would_block"))); tr.append(st);
+    tr.append(el("td", SOURCE[b.source] || b.source));
+    const why = el("td"); why.append(el("div", b.reason || "—"));
+    if (b.sid) why.append(el("div", "sid " + b.sid + (b.severity ? " · 嚴重度 " + b.severity : "") + (b.hits ? " · " + b.hits + " 次" : ""), "muted"));
+    tr.append(why);
+    tr.append(el("td", DIR[b.direction] || "—"));
+    tr.append(procCell(b.process));
+    tr.append(el("td", remaining(b.remaining_seconds), "num"));
+    const act = el("td");
+    if (b.source !== "hub") {
+      const btn = el("button", "解除", "small");
+      btn.onclick = () => run({ verb: "unblock", target: b.ip }, btn, `已解除 ${b.ip}`);
+      act.append(btn);
+    }
+    tr.append(act);
+    tb.append(tr);
+  }
+  $("blocks-empty").hidden = s.blocks.length > 0;
+
+  const rb = $("recent"); rb.replaceChildren();
+  for (const r of s.recent) {
+    const tr = el("tr");
+    tr.append(el("td", r.at ? new Date(r.at * 1000).toLocaleString() : "—", "num"));
+    const a = el("td"); a.append(el("span", ACTION[r.action] || r.action, "tag " + r.action)); tr.append(a);
+    tr.append(el("td", r.ip || "—", "ip"));
+    tr.append(el("td", SOURCE[r.source] || r.source || "—"));
+    const why = el("td"); why.append(el("div", r.reason || "—"));
+    if (r.sid) why.append(el("div", "sid " + r.sid + (r.severity ? " · 嚴重度 " + r.severity : "") + (r.direction ? " · " + (DIR[r.direction] || r.direction) : ""), "muted"));
+    tr.append(why);
+    tr.append(procCell(r.process));
+    rb.append(tr);
+  }
+  $("recent-empty").hidden = s.recent.length > 0;
+
+  const ab = $("allow"); ab.replaceChildren();
+  for (const [entry, meta] of Object.entries(s.allowlist || {})) {
+    const tr = el("tr");
+    tr.append(el("td", entry, "ip"));
+    tr.append(el("td", (meta && meta.note) || "", "muted"));
+    const td = el("td"); const btn = el("button", "移除", "small");
+    btn.onclick = () => run({ verb: "disallow", target: entry }, btn, `已從白名單移除 ${entry}`);
+    td.append(btn); tr.append(td); ab.append(tr);
+  }
+}
+
+async function run(body, button, okText) {
+  if (button) button.disabled = true;
+  toast("等待系統授權…");
+  try {
+    const r = await fetch("/api/action", {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const res = await r.json();
+    if (res.success === false) throw new Error(res.error || "失敗");
+    toast(okText + (res.firewall && res.firewall.error ? `（防火牆：${res.firewall.error}）` : ""));
+    await load();
+    return true;
+  } catch (e) {
+    toast("沒有完成：" + e.message);
+    return false;
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+$("block-form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  if (await run({ verb: "block", target: f.target.value.trim(), ttl: +f.ttl.value, reason: f.reason.value }, f.querySelector("button"), `已封鎖 ${f.target.value.trim()}`)) f.reset();
+};
+$("allow-form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  if (await run({ verb: "allow", target: f.target.value.trim(), reason: f.reason.value }, f.querySelector("button"), `已加入白名單 ${f.target.value.trim()}`)) f.reset();
+};
+$("refresh").onclick = load;
+
+load();
+setInterval(() => { if (!document.hidden) load(); }, 10000);
+</script>
+</body>
+</html>
